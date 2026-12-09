@@ -11,9 +11,9 @@ import {
   signAdminToken,
   mapAdminRow,
   safeParseJson,
+  getMasterRecoveryKey,
+  rotateMasterRecoveryKey,
 } from "./_db.js";
-
-const MASTER_RECOVERY_KEY = "DAFFA-RCV-9941-K7M3-SEC";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -58,7 +58,11 @@ export default async function handler(req, res) {
       if (!admin || admin.role !== "super_admin") {
         return res.status(403).json({ ok: false, error: "هذه الصلاحية مخصصة للمدير العام فقط." });
       }
-      return res.status(200).json({ ok: true, recoveryKey: MASTER_RECOVERY_KEY });
+      const recoveryKey = await getMasterRecoveryKey(db);
+      if (!recoveryKey) {
+        return res.status(404).json({ ok: false, error: "مفتاح الاسترداد غير مهيأ بعد." });
+      }
+      return res.status(200).json({ ok: true, recoveryKey });
     }
 
     return res.status(400).json({ ok: false, error: "إجراء غير معروف." });
@@ -118,6 +122,7 @@ export default async function handler(req, res) {
         message: "تم تسجيل الدخول بنجاح.",
         token,
         user,
+        mustChangePassword: Boolean(user.mustChangePassword),
       });
     }
 
@@ -132,7 +137,8 @@ export default async function handler(req, res) {
         return res.status(400).json({ ok: false, error: "يرجى تعبئة كافة الحقول المطلوبة." });
       }
 
-      if (recoveryKey !== MASTER_RECOVERY_KEY) {
+      const expectedKey = await getMasterRecoveryKey(db);
+      if (!expectedKey || recoveryKey !== expectedKey) {
         return res.status(403).json({ ok: false, error: "مفتاح الاسترداد الرئيسي غير صحيح." });
       }
 
@@ -140,16 +146,16 @@ export default async function handler(req, res) {
         return res.status(400).json({ ok: false, error: "كلمة المرور الجديدة يجب ألا تقل عن 6 خانات." });
       }
 
-      let usersRes;
-      try {
-        usersRes = await db.execute("SELECT * FROM admin_users;");
-      } catch {
-        usersRes = await db.execute("SELECT * FROM admins;");
+      // Search both admin tables: an account can exist in either one.
+      const candidates = [];
+      for (const table of ["admin_users", "admins"]) {
+        try {
+          const rows = await db.execute(`SELECT * FROM ${table};`);
+          if (rows && rows.rows) candidates.push(...rows.rows);
+        } catch {}
       }
-      if (!usersRes.rows || usersRes.rows.length === 0) {
-        usersRes = await db.execute("SELECT * FROM admins;");
-      }
-      const targetRow = usersRes.rows.find((r) => {
+
+      const targetRow = candidates.find((r) => {
         const u = String(r.username || "").toLowerCase();
         const e = String(r.email || "").toLowerCase();
         return u === username || e === username;
@@ -161,11 +167,58 @@ export default async function handler(req, res) {
 
       const newHash = hashPassword(newPassword);
       await db.execute({
-        sql: "UPDATE admins SET password_hash = ?, status = 'active' WHERE id = ?;",
+        sql: "UPDATE admins SET password_hash = ?, status = 'active', must_change_password = 0 WHERE id = ?;",
         args: [newHash, targetRow.id],
       });
+      try {
+        await db.execute({
+          sql: "UPDATE admin_users SET password_hash = ?, status = 'active', must_change_password = 0 WHERE id = ?;",
+          args: [newHash, targetRow.id],
+        });
+      } catch {}
 
       return res.status(200).json({ ok: true, message: "تم استرداد كلمة المرور وتعيينها بنجاح." });
+    }
+
+    // B2. Forced rotation: the account must change its password before it can be used.
+    if (action === "set-password") {
+      const admin = await authenticateAdmin(req);
+      if (!admin) {
+        return res.status(401).json({ ok: false, error: "غير مصرح. يرجى تسجيل الدخول أولاً." });
+      }
+      const newPassword = String((req.body || {}).newPassword || "").trim();
+      if (newPassword.length < 10) {
+        return res.status(400).json({ ok: false, error: "كلمة المرور الجديدة يجب ألا تقل عن 10 خانات." });
+      }
+      const rowRes = await db.execute({ sql: "SELECT * FROM admins WHERE id = ? LIMIT 1;", args: [admin.id] });
+      const row = rowRes.rows[0];
+      if (!row) {
+        return res.status(404).json({ ok: false, error: "المستخدم غير موجود." });
+      }
+      if (Number(row.must_change_password || 0) !== 1) {
+        return res.status(403).json({ ok: false, error: "هذا الإجراء متاح فقط عندما تكون اللوحة قد طلبت تغيير كلمة المرور." });
+      }
+      await db.execute({
+        sql: "UPDATE admins SET password_hash = ?, must_change_password = 0 WHERE id = ?;",
+        args: [hashPassword(newPassword), admin.id],
+      });
+      try {
+        await db.execute({
+          sql: "UPDATE admin_users SET password_hash = ?, must_change_password = 0 WHERE id = ?;",
+          args: [hashPassword(newPassword), admin.id],
+        });
+      } catch {}
+      return res.status(200).json({ ok: true, message: "تم تعيين كلمة المرور الجديدة." });
+    }
+
+    // B3. Rotate the master recovery key (Super Admin only)
+    if (action === "rotate-recovery-key") {
+      const admin = await authenticateAdmin(req);
+      if (!admin || admin.role !== "super_admin") {
+        return res.status(403).json({ ok: false, error: "هذه الصلاحية مخصصة للمدير العام فقط." });
+      }
+      const recoveryKey = await rotateMasterRecoveryKey(db);
+      return res.status(200).json({ ok: true, recoveryKey });
     }
 
     // C. Change Password (Authenticated Admin)
@@ -200,9 +253,15 @@ export default async function handler(req, res) {
 
       const newHash = hashPassword(newPassword);
       await db.execute({
-        sql: "UPDATE admins SET password_hash = ? WHERE id = ?;",
+        sql: "UPDATE admins SET password_hash = ?, must_change_password = 0 WHERE id = ?;",
         args: [newHash, admin.id],
       });
+      // Login reads both tables; keep the second one in step so the new password works everywhere.
+      try {
+        await db.execute({
+          sql: "UPDATE admin_users SET password_hash = ?, must_change_password = 0 WHERE id = ?;", args: [newHash, admin.id],
+        });
+      } catch {}
 
       return res.status(200).json({ ok: true, message: "تم تغيير كلمة المرور بنجاح." });
     }

@@ -25,20 +25,80 @@ function normalizeQuery(raw) {
 /**
  * Sends non-blocking email and Telegram notifications for new orders
  */
-async function sendOrderNotifications(order, db) {
+/**
+ * Sends the new-order alert through every configured channel.
+ * Returns one entry per channel so the admin panel can show what actually happened.
+ */
+async function sendOrderNotifications(order, db, options = {}) {
+  const results = [];
+  let settings = {};
   try {
     const settingsRes = await db.execute("SELECT value_json FROM store_settings WHERE key = 'general' LIMIT 1;");
-    if (!settingsRes.rows[0]) return;
-    const settings = safeParseJson(settingsRes.rows[0].value_json, {});
+    if (!settingsRes.rows[0]) return results;
+    settings = safeParseJson(settingsRes.rows[0].value_json, {});
+  } catch (err) {
+    console.warn("Notification settings read error:", err?.message || err);
+    return results;
+  }
 
-    const tasks = [];
+  const force = Boolean(options.force);
+  const itemsLines = Array.isArray(order.items)
+    ? order.items
+        .map(
+          (i) =>
+            `• <b>${i.name}</b> × ${i.quantity} ${i.color || i.variant ? `(${i.color || i.variant})` : ""} — ${(i.unitPrice || i.price) * i.quantity} ج.م`
+        )
+        .join("\n")
+    : "";
 
-    // 1. Email notification via Web3Forms
-    if (settings.emailNotificationsEnabled && settings.web3formsKey) {
+  const telegramText =
+    `🔔 <b>طلب شراء جديد في متجر صُدْفَة</b>\n\n` +
+    `<b>رقم الطلب:</b> <code>#${order.id}</code>\n` +
+    `<b>العميل:</b> ${order.customerName}\n` +
+    `<b>الهاتف:</b> <code>${order.phone}</code>\n` +
+    `<b>المحافظة:</b> ${order.governorate} — ${order.city}\n` +
+    `<b>العنوان:</b> ${order.address}\n\n` +
+    `<b>المنتجات:</b>\n${itemsLines}\n\n` +
+    `<b>الإجمالي:</b> <b>${order.totalAmount} ج.م</b> (الدفع عند الاستلام)\n` +
+    `<b>الملاحظات:</b> ${order.notes || "لا توجد"}`;
+
+  // 1. Telegram
+  const telegramOn = force
+    ? Boolean(settings.telegramBotToken && settings.telegramChatId)
+    : Boolean(settings.telegramNotificationsEnabled && settings.telegramBotToken && settings.telegramChatId);
+  if (!telegramOn) {
+    results.push({ channel: "telegram", ok: false, reason: "not_configured" });
+  } else {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(settings.telegramBotToken)}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: settings.telegramChatId, text: telegramText, parse_mode: "HTML" }),
+      });
+      const body = await res.json().catch(() => null);
+      results.push(
+        res.ok && body && body.ok
+          ? { channel: "telegram", ok: true }
+          : { channel: "telegram", ok: false, error: (body && body.description) || `HTTP ${res.status}` }
+      );
+    } catch (err) {
+      results.push({ channel: "telegram", ok: false, error: err?.message || "network error" });
+    }
+  }
+
+  // 2. Email through Web3Forms
+  const emailOn = force
+    ? Boolean(settings.web3formsKey)
+    : Boolean(settings.emailNotificationsEnabled && settings.web3formsKey);
+  if (!emailOn) {
+    results.push({ channel: "email", ok: false, reason: "not_configured" });
+  } else {
+    try {
       const emailPayload = {
         access_key: settings.web3formsKey,
         subject: `طلب شراء جديد #${order.id} من متجر صُدْفَة`,
         from_name: "متجر صُدْفَة للساعات",
+        ...(settings.notificationEmail ? { email: settings.notificationEmail } : {}),
         order_id: order.id,
         customer_name: order.customerName,
         phone: order.phone,
@@ -51,51 +111,23 @@ async function sendOrderNotifications(order, db) {
           ? order.items.map((i) => `${i.name} (عدد: ${i.quantity}, سعر: ${i.unitPrice || i.price} ج.م)`).join(" | ")
           : "",
       };
-
-      tasks.push(
-        fetch("https://api.web3forms.com/submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify(emailPayload),
-        }).catch((err) => console.warn("Email dispatch error:", err?.message || err))
+      const res = await fetch("https://api.web3forms.com/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(emailPayload),
+      });
+      const body = await res.json().catch(() => null);
+      results.push(
+        res.ok
+          ? { channel: "email", ok: true }
+          : { channel: "email", ok: false, error: (body && body.message) || `HTTP ${res.status}` }
       );
+    } catch (err) {
+      results.push({ channel: "email", ok: false, error: err?.message || "network error" });
     }
-
-    // 2. Telegram Bot notification
-    if (settings.telegramNotificationsEnabled && settings.telegramBotToken && settings.telegramChatId) {
-      const itemsLines = Array.isArray(order.items)
-        ? order.items
-            .map((i) => `• <b>${i.name}</b> × ${i.quantity} ${i.color || i.variant ? `(${i.color || i.variant})` : ""} — ${(i.unitPrice || i.price) * i.quantity} ج.م`)
-            .join("\n")
-        : "";
-
-      const tgMessage = `🔔 <b>طلب شراء جديد في متجر صُدْفَة</b>\n\n` +
-        `<b>رقم الطلب:</b> <code>#${order.id}</code>\n` +
-        `<b>العميل:</b> ${order.customerName}\n` +
-        `<b>الهاتف:</b> <code>${order.phone}</code>\n` +
-        `<b>المحافظة:</b> ${order.governorate} — ${order.city}\n` +
-        `<b>العنوان:</b> ${order.address}\n\n` +
-        `<b>المنتجات:</b>\n${itemsLines}\n\n` +
-        `<b>الإجمالي:</b> <b>${order.totalAmount} ج.م</b> (الدفع عند الاستلام)\n` +
-        `<b>الملاحظات:</b> ${order.notes || "لا توجد"}`;
-
-      tasks.push(
-        fetch(`https://api.telegram.org/bot${encodeURIComponent(settings.telegramBotToken)}/sendMessage`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: settings.telegramChatId,
-            text: tgMessage,
-            parse_mode: "HTML",
-          }),
-        }).catch((err) => console.warn("Telegram dispatch error:", err?.message || err))
-      );
-    }
-
-    Promise.allSettled(tasks);
-  } catch (err) {
-    console.warn("Background notification trigger error:", err?.message || err);
   }
+
+  return results;
 }
 
 export default async function handler(req, res) {
@@ -107,6 +139,33 @@ export default async function handler(req, res) {
   await ensureInitialized();
   const db = getDb();
   const method = req.method;
+
+  // 0. Admin: send a test alert so the owner can confirm the channels work
+  if (method === "POST" && String(req.query?.action || req.body?.action || "").toLowerCase() === "test-notification") {
+    const admin = await authenticateAdmin(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: "غير مصرح. يرجى تسجيل الدخول." });
+    }
+    const now = new Date().toISOString();
+    const sampleOrder = {
+      id: "DAF-TEST",
+      customerName: "عميل تجريبي",
+      phone: "01000000000",
+      governorate: "البحيرة",
+      city: "دمنهور",
+      address: "عنوان تجريبي للتأكد من وصول الإشعار",
+      notes: "هذا إشعار تجريبي من لوحة الإدارة",
+      totalAmount: 1500,
+      items: [{ name: "ساعة صُدْفَة تجريبية", quantity: 1, unitPrice: 1500 }],
+      deliveryTimeline: "خلال 2 إلى 4 أيام عمل",
+      status: "new",
+      isRead: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const results = await sendOrderNotifications(sampleOrder, db, { force: true });
+    return res.status(200).json({ ok: true, results });
+  }
 
   // 1. POST: Public customer checkout order placement
   if (method === "POST") {

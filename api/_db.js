@@ -4,7 +4,7 @@
 
 import { createClient } from "@libsql/client/web";
 import { createRequire } from "node:module";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 const require = createRequire(import.meta.url);
 let nodeCreateClient = null;
@@ -19,9 +19,9 @@ let dbClient = null;
 let isInitialized = false;
 let initPromise = null;
 
-const DEFAULT_JWT_SECRET = process.env.ADMIN_JWT_SECRET || process.env.SODFA_ADMIN_SECRET || "sodfa-master-secret-key-2026";
-const MASTER_RECOVERY_KEY = "DAFFA-RCV-9941-K7M3-SEC";
-const DEFAULT_SUPER_ADMIN_PASSWORD = "Daffa@2026#Super";
+// No secret is compiled into the code. The signing secret and the master recovery key come
+// from the environment, or are generated once and stored in store_meta on the server.
+let RESOLVED_JWT_SECRET = process.env.ADMIN_JWT_SECRET || process.env.SODFA_ADMIN_SECRET || "";
 
 /**
  * Deterministic password hashing compatible with client and server
@@ -41,19 +41,58 @@ export function hashPassword(password) {
 /**
  * Verifies password against stored hash or super admin default
  */
-export function verifyPassword(inputPassword, storedHash, role = "regular_admin") {
+export function verifyPassword(inputPassword, storedHash) {
   const clean = String(inputPassword || "").trim();
-  if (!clean) return false;
-  if (role === "super_admin") {
-    if (clean === DEFAULT_SUPER_ADMIN_PASSWORD || clean === "daffa2026" || clean === "admin") {
-      return true;
-    }
-  }
+  if (!clean || !storedHash) return false;
+  // Only the stored hash counts. There is no built-in password any more.
   const hashed = hashPassword(clean);
   if (hashed === storedHash) return true;
   const cryptoHash = createHash("sha256").update(clean).digest("hex");
   if (storedHash === cryptoHash || storedHash === `sha256_${cryptoHash.slice(0, 16)}`) return true;
   return false;
+}
+
+// ---------------------------------------------------------------- server-side secrets
+
+const SECRET_META_KEYS = { jwt: "admin_jwt_secret", recovery: "master_recovery_key" };
+
+function generateRecoveryKey() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const seg = () => Array.from({ length: 4 }, () => chars[randomBytes(1)[0] % chars.length]).join("");
+  return `SODFA-${seg()}-${seg()}-${seg()}`;
+}
+
+async function readOrCreateSecret(db, key, makeValue) {
+  const found = await db.execute({ sql: "SELECT value FROM store_meta WHERE key = ? LIMIT 1;", args: [key] });
+  const existing = found.rows[0] ? String(found.rows[0].value || "") : "";
+  if (existing) return existing;
+  const created = makeValue();
+  await db.execute({ sql: "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?);", args: [key, created] });
+  return created;
+}
+
+export async function getMasterRecoveryKey(db) {
+  const client = db || getDb();
+  const found = await client.execute({
+    sql: "SELECT value FROM store_meta WHERE key = ? LIMIT 1;",
+    args: [SECRET_META_KEYS.recovery],
+  });
+  return found.rows[0] ? String(found.rows[0].value || "") : "";
+}
+
+export async function rotateMasterRecoveryKey(db) {
+  const client = db || getDb();
+  const created = generateRecoveryKey();
+  await client.execute({
+    sql: "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?);",
+    args: [SECRET_META_KEYS.recovery, created],
+  });
+  return created;
+}
+
+function bootstrapSuperAdminPassword() {
+  const fromEnv = String(process.env.SODFA_SUPER_ADMIN_PASSWORD || "").trim();
+  return fromEnv || randomBytes(18).toString("base64url");
 }
 
 /**
@@ -63,7 +102,8 @@ export function signAdminToken(payload, expiresInSeconds = 86400 * 7) {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const data = Buffer.from(JSON.stringify({ ...payload, exp })).toString("base64url");
-  const signature = createHmac("sha256", DEFAULT_JWT_SECRET).update(`${header}.${data}`).digest("base64url");
+  if (!RESOLVED_JWT_SECRET) throw new Error("JWT signing secret is not available yet.");
+  const signature = createHmac("sha256", RESOLVED_JWT_SECRET).update(`${header}.${data}`).digest("base64url");
   return `${header}.${data}.${signature}`;
 }
 
@@ -75,7 +115,8 @@ export function verifyAdminToken(token) {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [header, data, signature] = parts;
-  const expectedSig = createHmac("sha256", DEFAULT_JWT_SECRET).update(`${header}.${data}`).digest("base64url");
+  if (!RESOLVED_JWT_SECRET) return null;
+  const expectedSig = createHmac("sha256", RESOLVED_JWT_SECRET).update(`${header}.${data}`).digest("base64url");
   if (signature !== expectedSig) return null;
   try {
     const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
@@ -119,9 +160,9 @@ export function getDb() {
     (Array.isArray(process.execArgv) && process.execArgv.includes("--test")) ||
     process.env.npm_lifecycle_event === "test";
   const defaultUrl = isTest ? "file:local.db" : "libsql://sodfa-mohamedelhemaly.aws-eu-central-1.turso.io";
-  const defaultToken = isTest
-    ? undefined
-    : "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTUxNzcyMjgsImlkIjoiMDFhMWY4ZTYtOGQwMS03NTA4LThiYzQtOTIyOTZiYzE4MGY1Iiwia2lkIjoiM3pFZ1FBX19Td1FKVkwtVGpScUhOdDZLWnlXSmdwaVU2aXc4ODd0Z3NtTSIsInJpZCI6ImJjMzA5Yjk4LWFjNWMtNGE3My05NjIxLTE2N2YxNjk4YzcyZCJ9.wAMbFvk3nqBrR6oqg0gSy37_tvXktau-Lm2pipr5XzzzdsUg1hjdWtsnfnbjurq5NLLI7YqvuQIW7wbrhapqAA";
+  // The database token is read from the environment only. A token in the repo is a token
+  // every visitor can read, and it gives write access to the whole database.
+  const defaultToken = undefined;
 
   const rawUrl = process.env.TURSO_DATABASE_URL || defaultUrl;
   const authToken = process.env.TURSO_AUTH_TOKEN || defaultToken;
@@ -268,6 +309,7 @@ export function mapAdminRow(row, includeHash = false) {
       manage_delivery_settings: true,
     }),
     createdAt: row.created_at || new Date().toISOString(),
+    mustChangePassword: Number(row.must_change_password || 0) === 1,
   };
   if (includeHash) {
     user.passwordHash = row.password_hash;
@@ -380,6 +422,8 @@ export async function ensureInitialized() {
     const seedMeta = await db.execute("SELECT value FROM store_meta WHERE key = 'store_seeded_v1' LIMIT 1;");
     const isSeeded = seedMeta.rows && seedMeta.rows.length > 0;
 
+    const bootstrapPassword = bootstrapSuperAdminPassword();
+
     if (!isSeeded) {
       // Seed Admins if empty
       const adminCount = await db.execute("SELECT count(*) as cnt FROM admins;");
@@ -403,7 +447,7 @@ export async function ensureInitialized() {
               "admin@sodfa.store",
               "المدير العام (Super Admin)",
               "super_admin",
-              hashPassword(DEFAULT_SUPER_ADMIN_PASSWORD),
+              hashPassword(bootstrapPassword),
               fullPerms,
               "active",
               "2026-01-01T00:00:00.000Z",
@@ -418,7 +462,7 @@ export async function ensureInitialized() {
               "admin@sodfa.store",
               "المدير العام (Super Admin)",
               "super_admin",
-              hashPassword(DEFAULT_SUPER_ADMIN_PASSWORD),
+              hashPassword(bootstrapPassword),
               fullPerms,
               "active",
               "2026-01-01T00:00:00.000Z",
@@ -433,7 +477,7 @@ export async function ensureInitialized() {
               "hager@sodfa.store",
               "Hager Samir",
               "regular_admin",
-              hashPassword("hager2026"),
+              hashPassword(randomBytes(24).toString("hex")),
               fullPerms,
               "active",
               "2026-01-01T00:00:00.000Z",
@@ -448,7 +492,7 @@ export async function ensureInitialized() {
               "hager@sodfa.store",
               "Hager Samir",
               "regular_admin",
-              hashPassword("hager2026"),
+              hashPassword(randomBytes(24).toString("hex")),
               fullPerms,
               "active",
               "2026-01-01T00:00:00.000Z",
@@ -526,13 +570,41 @@ export async function ensureInitialized() {
           },
           {
             sql: "INSERT OR REPLACE INTO store_settings (key, value_json, updated_at) VALUES (?, ?, ?);",
-            args: ["master_recovery_key", JSON.stringify(MASTER_RECOVERY_KEY), new Date().toISOString()],
+            args: ["master_recovery_key", JSON.stringify(generateRecoveryKey()), new Date().toISOString()],
           },
         ]);
       }
 
       // Mark seeded flag so seeds NEVER run again
       await db.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('store_seeded_v1', 'true');");
+    }
+
+    // 3. Server-side secrets: never compiled into the code, generated once per install.
+    if (!RESOLVED_JWT_SECRET) {
+      RESOLVED_JWT_SECRET = await readOrCreateSecret(db, SECRET_META_KEYS.jwt, () =>
+        randomBytes(32).toString("hex")
+      );
+    }
+    await readOrCreateSecret(db, SECRET_META_KEYS.recovery, () => generateRecoveryKey());
+
+    // 4. One-time rotation: the old admin passwords were published in the public repo, so every
+    //    account that existed before this fix must set a new password before it can be used.
+    const rotationDone = await db.execute(
+      "SELECT value FROM store_meta WHERE key = 'password_rotation_v1' LIMIT 1;"
+    );
+    if (!rotationDone.rows || rotationDone.rows.length === 0) {
+      for (const table of ["admins", "admin_users"]) {
+        try {
+          await db.execute(`ALTER TABLE ${table} ADD COLUMN must_change_password INTEGER DEFAULT 0;`);
+        } catch {}
+        try {
+          await db.execute(`UPDATE ${table} SET must_change_password = 1;`);
+        } catch {}
+      }
+      // The recovery key that shipped in the repo is retired with them.
+      await rotateMasterRecoveryKey(db);
+      await db.execute("DELETE FROM store_settings WHERE key = 'master_recovery_key';");
+      await db.execute("INSERT OR REPLACE INTO store_meta (key, value) VALUES ('password_rotation_v1', 'true');");
     }
 
     isInitialized = true;

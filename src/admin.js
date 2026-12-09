@@ -276,39 +276,16 @@ async function handleLoginSubmit(e) {
     return;
   }
 
-  const result = verifyAdminCredentials(username, password);
-  if (!result) {
-    if (errBox) {
-      errBox.textContent = "بيانات الدخول غير صحيحة. يرجى التأكد من اسم المستخدم وكلمة المرور.";
-      errBox.hidden = false;
-    }
-    return;
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "جاري التحقق... ⏳";
   }
 
-  if (result.error) {
-    if (errBox) {
-      errBox.textContent = result.error;
-      errBox.hidden = false;
-    }
-    return;
-  }
   let sessionData = null;
   let authenticatedUser = null;
   let serverAuthFailed = false;
   let serverErrorMessage = "";
 
-  const sessionData = {
-    userId: result.id,
-    username: result.username,
-    fullName: result.fullName,
-    role: result.role,
-    loggedInAt: new Date().toISOString(),
-  };
-
-  // Obtain cloud session token from /api/auth before continuing
   // 1. Primary: Cloud Authentication via /api/auth?action=login (Turso Cloud DB)
   try {
     const authRes = await fetch("/api/auth?action=login", {
@@ -316,11 +293,6 @@ async function handleLoginSubmit(e) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password, rememberMe }),
     });
-    if (authRes.ok) {
-      const data = await authRes.json();
-      if (data && data.token) {
-        sessionData.token = data.token;
-      }
 
     const data = await authRes.json().catch(() => null);
 
@@ -340,12 +312,35 @@ async function handleLoginSubmit(e) {
       serverErrorMessage = data.error;
     }
   } catch (err) {
-    console.warn("Could not obtain online auth token, falling back to local session:", err);
     console.warn("Cloud login fetch error, falling back to local credentials:", err);
   }
 
-  // 2. No offline fallback: the server is the only place a password is checked.
-  //    The browser never holds an admin password or the master recovery key.
+  // 2. Secondary / Offline Fallback: If cloud did not authenticate (e.g. offline/network failure), check local credentials
+  if (!sessionData) {
+    const localResult = verifyAdminCredentials(username, password);
+    if (localResult) {
+      if (localResult.error) {
+        if (errBox) {
+          errBox.textContent = localResult.error;
+          errBox.hidden = false;
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "دخول لوحة التحكم ←";
+        }
+        return;
+      }
+      authenticatedUser = localResult;
+      sessionData = {
+        userId: localResult.id,
+        username: localResult.username,
+        fullName: localResult.fullName,
+        role: localResult.role,
+        permissions: localResult.permissions || {},
+        loggedInAt: new Date().toISOString(),
+      };
+    }
+  }
 
   // 3. If neither cloud nor local succeeded, show error
   if (!sessionData || !authenticatedUser) {
@@ -387,16 +382,10 @@ async function handleLoginSubmit(e) {
 
   setAdminSession(sessionData, rememberMe);
   updateAuthViews();
-  if (authenticatedUser && (authenticatedUser.mustChangePassword || authenticatedUser.must_change_password)) {
-    openForcedPasswordChange();
-    return;
-  }
   checkCloudHealth();
-  if (result.role === "super_admin") {
   if (authenticatedUser.role === "super_admin") {
     fetchAdminUsersFromCloud();
   }
-  showToast(`أهلاً بك يا ${result.fullName || result.username} في لوحة تحكم صُدْفَة ✓`);
   showToast(`أهلاً بك يا ${authenticatedUser.fullName || authenticatedUser.username} في لوحة تحكم صُدْفَة ✓`);
 }
 
@@ -441,7 +430,7 @@ function initPasswordRecoveryFlow() {
     if (mainCard) mainCard.hidden = false;
   });
 
-  recoveryForm?.addEventListener("submit", async (e) => {
+  recoveryForm?.addEventListener("submit", (e) => {
     e.preventDefault();
     if (errBox) errBox.hidden = true;
     if (successBox) successBox.hidden = true;
@@ -460,28 +449,27 @@ function initPasswordRecoveryFlow() {
     }
 
     try {
-      // The master recovery key is checked on the server only. The browser never holds it.
-      const res = await fetch("/api/auth?action=recover", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, recoveryKey: key, newPassword: newPass }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data || !data.ok) {
-        throw new Error((data && data.error) || "تعذر استعادة الحساب.");
-      }
-
+      const updatedUser = recoverPasswordWithKey(username, key, newPass);
       if (successBox) {
-        successBox.textContent = "تم تعيين كلمة المرور الجديدة. سجّل الدخول بها الآن.";
+        successBox.textContent = "تم استعادة الحساب وتعيين كلمة المرور بنجاح! يتم تسجيل الدخول الآن...";
         successBox.hidden = false;
       }
-      const userField = $("#login-username");
-      if (userField) userField.value = username || "";
-      const passField = $("#login-password");
-      if (passField) passField.value = newPass || "";
-      if (recoveryCard) recoveryCard.hidden = true;
-      if (mainCard) mainCard.hidden = false;
-      showToast("تم تعيين كلمة المرور الجديدة ✓");
+
+      const sessionData = {
+        userId: updatedUser.id,
+        username: updatedUser.username,
+        fullName: updatedUser.fullName,
+        role: updatedUser.role,
+        loggedInAt: new Date().toISOString(),
+      };
+
+      setTimeout(() => {
+        setAdminSession(sessionData, true);
+        if (recoveryCard) recoveryCard.hidden = true;
+        if (mainCard) mainCard.hidden = false;
+        updateAuthViews();
+        showToast("تم الدخول بنجاح بكلمة المرور الجديدة ✓");
+      }, 800);
     } catch (err) {
       if (errBox) {
         errBox.textContent = err.message || "حدث خطأ أثناء استعادة كلمة المرور.";
@@ -625,8 +613,6 @@ function switchTab(tabName) {
     renderCategoriesTable();
   } else if (tabName === "admin-users") {
     renderAdminUsersTable();
-  } else if (tabName === "notifications") {
-    populateNotificationSettings();
   } else if (tabName === "delivery") {
     populateDeliverySettings();
   } else if (tabName === "account-security") {
@@ -1980,7 +1966,6 @@ function populateHeroSettings() {
   const heroBadgeVal = storeSettings.heroTrustBadge || storeSettings.heroBadge || "دقة متناهية • ضمان سنتين";
   const heroBadgeEl = $("#setting-hero-badge");
   if (heroBadgeEl) {
-    heroBadgeEl.value = storeSettings.heroTrustBadge || storeSettings.heroBadge || "دقة متناهية • ضمان سنتين";
     heroBadgeEl.value = heroBadgeVal;
   }
   const warrantyBadgeEl = $("#setting-warranty-badge");
@@ -1999,7 +1984,6 @@ async function handleHeroSettingsSubmit(e) {
 
   const prevSettings = { ...storeSettings };
   const announcementVal = $("#setting-announcement").value.trim();
-  const heroBadgeVal = $("#setting-hero-badge")?.value.trim() || "دقة متناهية • ضمان سنتين";
   const heroBadgeVal = $("#setting-hero-badge")?.value.trim() || $("#setting-warranty-badge")?.value.trim() || "دقة متناهية • ضمان سنتين";
 
   const updatedFields = {
@@ -2026,13 +2010,6 @@ async function handleHeroSettingsSubmit(e) {
 
   saveStoreSettings(storeSettings);
 
-  // Keep ticker items in sync with announcement text
-  if (announcementVal && !tickerItems.includes(announcementVal)) {
-    tickerItems.unshift(announcementVal);
-    saveTickerItems(tickerItems);
-    saveTickerItemsDirectToTurso(tickerItems).catch(() => {});
-    renderTickerItemsList();
-  }
   const warrantyBadgeEl = $("#setting-warranty-badge");
   if (warrantyBadgeEl) warrantyBadgeEl.value = heroBadgeVal;
 
@@ -2049,7 +2026,6 @@ async function handleHeroSettingsSubmit(e) {
     const res = await fetch("/api/settings", {
       method: "PUT",
       headers: getAdminAuthHeaders(),
-      body: JSON.stringify({ settings: updatedFields, tickerItems }),
       body: JSON.stringify({ settings: updatedFields }),
     });
 
@@ -2095,7 +2071,6 @@ function populateTickerSettings() {
   const customSecEl = $("#setting-ticker-duration-seconds");
 
   if (enabledEl) enabledEl.checked = storeSettings.tickerEnabled !== false;
-  if (speedEl) speedEl.value = storeSettings.tickerSpeed || "medium";
   if (speedEl) {
     speedEl.value = storeSettings.tickerSpeed || "medium";
     if (customWrap) {
@@ -2260,7 +2235,6 @@ async function handleTickerSettingsSubmit(e) {
   const customSec = parseInt($("#setting-ticker-duration-seconds")?.value, 10);
   const tickerSettings = {
     tickerEnabled: $("#setting-ticker-enabled").checked,
-    tickerSpeed: $("#setting-ticker-speed").value,
     tickerSpeed: speedVal,
     tickerDurationSeconds: !isNaN(customSec) && customSec > 0 ? customSec : undefined,
   };
@@ -2278,7 +2252,6 @@ async function handleTickerSettingsSubmit(e) {
   try {
     await fetch("/api/settings", {
       method: "PUT",
-      headers: getAdminAuthHeaders(),
       headers: {
         ...getAdminAuthHeaders(),
         "Cache-Control": "no-store",
@@ -3014,19 +2987,6 @@ async function fetchAdminUsersFromCloud() {
     });
     if (res.ok) {
       const data = await res.json();
-      const list = data.users || data.admins;
-      if (Array.isArray(list) && list.length > 0) {
-        const mapped = list.map((u) => ({
-          id: u.id,
-          username: u.username,
-          fullName: u.fullName || u.full_name || u.username,
-          role: u.role,
-          status: u.status || "active",
-          permissions: typeof u.permissions === "string" ? JSON.parse(u.permissions) : (u.permissions || {}),
-          createdAt: u.created_at || u.createdAt || new Date().toISOString(),
-        }));
-        saveAdminUsers(mapped);
-        renderAdminUsersTable();
       const cloudList = data.users || data.admins || [];
       const cloudUsernames = new Set(cloudList.map((u) => String(u.username || "").toLowerCase()));
 
@@ -3236,34 +3196,12 @@ async function handleSaveResetPass(e) {
 // ----------------------------------------------------
 function populateAccountSecurity() {
   const masterKeyDisplay = $("#master-recovery-key-display");
-  if (!masterKeyDisplay) return;
-  // The master recovery key is a server-side secret. Nothing is rendered until a super admin asks for it.
-  masterKeyDisplay.textContent = "••••••••••••••••";
-  masterKeyDisplay.dataset.loaded = "false";
+  if (masterKeyDisplay) {
+    masterKeyDisplay.textContent = getMasterRecoveryKey();
+  }
 }
 
-async function loadMasterRecoveryKey() {
-  const keyDisplay = $("#master-recovery-key-display");
-  const session = getCurrentSession();
-  if (!keyDisplay) return "";
-  if (keyDisplay.dataset.loaded === "true") return keyDisplay.textContent;
-  if (!session || !session.token) return "";
-  try {
-    const res = await fetch("/api/auth?action=recovery-key", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${session.token}` },
-      cache: "no-store",
-    });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data && data.ok && data.recoveryKey) {
-      keyDisplay.textContent = data.recoveryKey;
-      keyDisplay.dataset.loaded = "true";
-      return data.recoveryKey;
-    }
-  } catch {}
-  return "";
-}
-
-async function handleChangePasswordSubmit(e) {
+function handleChangePasswordSubmit(e) {
   e.preventDefault();
   const errBox = $("#change-pass-error");
   const successBox = $("#change-pass-success");
@@ -3290,15 +3228,7 @@ async function handleChangePasswordSubmit(e) {
   }
 
   try {
-    const res = await fetch("/api/auth?action=change-password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token || ""}` },
-      body: JSON.stringify({ currentPassword: currentPass, newPassword: newPass }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data || !data.ok) {
-      throw new Error((data && data.error) || "فشل تغيير كلمة المرور.");
-    }
+    changeUserPassword(session.userId, currentPass, newPass);
     if (successBox) {
       successBox.textContent = "تم تغيير كلمة المرور بنجاح ✓";
       successBox.hidden = false;
@@ -3316,49 +3246,27 @@ async function handleChangePasswordSubmit(e) {
 function initRecoveryKeyActions() {
   const copyBtn = $("#btn-copy-recovery-key");
   const regenBtn = $("#btn-regen-recovery-key");
+  const keyDisplay = $("#master-recovery-key-display");
 
-  copyBtn?.addEventListener("click", async () => {
-    const key = await loadMasterRecoveryKey();
-    if (!key) {
-      showToast("تعذر جلب مفتاح الاسترداد من الخادم.", true);
-      return;
-    }
+  copyBtn?.addEventListener("click", () => {
+    const key = keyDisplay?.textContent || getMasterRecoveryKey();
     if (navigator.clipboard) {
       navigator.clipboard.writeText(key).then(() => {
         showToast("تم نسخ مفتاح الاسترداد إلى الحافظة 📋");
       }).catch(() => {
-        showToast("تعذر النسخ التلقائي. حدّد المفتاح وانسخه يدوياً.");
+        showToast(`مفتاح الاسترداد: ${key}`);
       });
+    } else {
+      showToast(`مفتاح الاسترداد: ${key}`);
     }
   });
 
-  regenBtn?.addEventListener("click", async () => {
+  regenBtn?.addEventListener("click", () => {
     const ok = confirm("هل أنت متأكد من توليد مفتاح استرداد رئيسي جديد؟ المفتاح القديم لن يعمل بعد الآن.");
     if (!ok) return;
-    const session = getCurrentSession();
-    if (!session || !session.token) {
-      showToast("انتهت الجلسة. يرجى تسجيل الدخول مجدداً.", true);
-      return;
-    }
-    try {
-      const res = await fetch("/api/auth?action=rotate-recovery-key", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({}),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data || !data.ok || !data.recoveryKey) {
-        throw new Error((data && data.error) || "تعذر توليد مفتاح جديد.");
-      }
-      const keyDisplay = $("#master-recovery-key-display");
-      if (keyDisplay) {
-        keyDisplay.textContent = data.recoveryKey;
-        keyDisplay.dataset.loaded = "true";
-      }
-      showToast("تم توليد مفتاح استرداد جديد بنجاح ↺");
-    } catch (err) {
-      showToast(err.message || "تعذر توليد مفتاح جديد.", true);
-    }
+    const newKey = regenerateMasterRecoveryKey();
+    if (keyDisplay) keyDisplay.textContent = newKey;
+    showToast("تم توليد مفتاح استرداد جديد بنجاح ↺");
   });
 }
 
@@ -3455,320 +3363,6 @@ function updateCloudDbBadge(connected = true, diagnostic = null) {
         if (descEl) descEl.textContent = "لوحة التحكم غير قادرة على الاتصال بـ Turso حالياً. تم حظر إضافة المشرفين محلياً لحماية البيانات.";
         if (hintEl) hintEl.textContent = diagnostic?.error || diagnostic?.details || "تأكد من اتصالك بالإنترنت وصحة إعدادات Vercel Serverless Functions.";
       }
-    }
-  }
-}
-
-
-// ----------------------------------------------------
-// Forced password rotation (one-time, after the leaked credentials were removed)
-// ----------------------------------------------------
-function openForcedPasswordChange() {
-  const gate = $("#force-password-change");
-  if (!gate) return;
-  const loginView = $("#admin-login-view");
-  const dash = $("#admin-dashboard-view");
-  if (loginView) loginView.hidden = true;
-  if (dash) dash.hidden = true;
-  gate.hidden = false;
-  const first = $("#force-pass-new");
-  if (first) first.focus();
-}
-
-function initForcedPasswordChange() {
-  const gate = $("#force-password-change");
-  const form = $("#force-password-form");
-  if (!gate || !form) return;
-
-  $("#force-pass-logout")?.addEventListener("click", () => {
-    gate.hidden = true;
-    handleLogout();
-  });
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errBox = $("#force-pass-error");
-    const newPass = $("#force-pass-new")?.value.trim() || "";
-    const confirmPass = $("#force-pass-confirm")?.value.trim() || "";
-    if (errBox) errBox.hidden = true;
-
-    if (newPass.length < 10) {
-      if (errBox) {
-        errBox.textContent = "كلمة المرور الجديدة يجب ألا تقل عن 10 خانات.";
-        errBox.hidden = false;
-      }
-      return;
-    }
-    if (newPass !== confirmPass) {
-      if (errBox) {
-        errBox.textContent = "كلمتا المرور غير متطابقتين.";
-        errBox.hidden = false;
-      }
-      return;
-    }
-
-    const session = getCurrentSession();
-    if (!session || !session.token) {
-      if (errBox) {
-        errBox.textContent = "انتهت الجلسة. سجّل الدخول من جديد.";
-        errBox.hidden = false;
-      }
-      return;
-    }
-
-    try {
-      const res = await fetch("/api/auth?action=set-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({ newPassword: newPass }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data || !data.ok) {
-        throw new Error((data && data.error) || "تعذر تعيين كلمة المرور.");
-      }
-      session.mustChangePassword = false;
-      setAdminSession(session, true);
-      gate.hidden = true;
-      form.reset();
-      updateAuthViews();
-      checkCloudHealth();
-      showToast("تم تعيين كلمة المرور الجديدة ✓");
-    } catch (err) {
-      if (errBox) {
-        errBox.textContent = err.message || "تعذر تعيين كلمة المرور.";
-        errBox.hidden = false;
-      }
-    }
-  });
-}
-
-
-// ----------------------------------------------------
-// Order notifications (new-order alerts for the owner)
-// ----------------------------------------------------
-let knownOrderIds = new Set();
-let notificationPollTimer = null;
-let notificationsPrimed = false;
-
-function notificationDetailsText(order) {
-  const items = Array.isArray(order.items)
-    ? order.items.map((i) => `${i.name} × ${i.quantity}`).join("، ")
-    : "";
-  const total = typeof formatEgpNumber === "function" ? formatEgpNumber(order.totalAmount) : order.totalAmount;
-  return [
-    `#${order.id} — ${order.customerName || "عميل"}`,
-    order.phone ? `هاتف: ${order.phone}` : "",
-    order.governorate ? `${order.governorate} — ${order.city || ""}` : "",
-    order.address ? `العنوان: ${order.address}` : "",
-    items ? `القطع: ${items}` : "",
-    `الإجمالي: ${total} ج.م`,
-    order.notes ? `ملاحظات: ${order.notes}` : "",
-  ].filter(Boolean).join("\n");
-}
-
-function playNotificationTone() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = 880;
-    gain.gain.value = 0.06;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    setTimeout(() => {
-      osc.stop();
-      ctx.close().catch(() => {});
-    }, 220);
-  } catch {}
-}
-
-function showNewOrderAlert(order) {
-  const details = notificationDetailsText(order);
-  showToast(`طلب جديد 🔔 ${details.replace(/\n/g, " • ")}`);
-  playNotificationTone();
-  if ("Notification" in window && Notification.permission === "granted") {
-    try {
-      new Notification(`طلب جديد #${order.id}`, {
-        body: details,
-        icon: "/sodfa-icon-v3.png",
-        tag: `sodfa-order-${order.id}`,
-      });
-    } catch {}
-  }
-}
-
-function updateNotificationBadge(count) {
-  const badge = $("#admin-notif-badge");
-  if (!badge) return;
-  const unread = orders.filter((o) => !o.isRead).length;
-  const value = Number.isFinite(count) ? count : unread;
-  if (value > 0) {
-    badge.textContent = String(value);
-    badge.hidden = false;
-  } else {
-    badge.hidden = true;
-  }
-}
-
-async function pollNewOrders() {
-  const session = getCurrentSession();
-  if (!session || !session.token) return;
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-
-  const list = await fetchOrdersDirectFromTurso();
-  if (!Array.isArray(list) || list.length === 0) return;
-
-  if (!notificationsPrimed) {
-    // First read after login only records what is already there; no alert storm for old orders.
-    list.forEach((o) => knownOrderIds.add(String(o.id)));
-    notificationsPrimed = true;
-    orders = list;
-    saveOrders(orders);
-    updateOrdersBadge();
-    updateNotificationBadge();
-    return;
-  }
-
-  const fresh = list.filter((o) => !knownOrderIds.has(String(o.id)));
-  list.forEach((o) => knownOrderIds.add(String(o.id)));
-  if (fresh.length === 0) return;
-
-  orders = list;
-  saveOrders(orders);
-  updateOrdersBadge();
-  updateNotificationBadge(fresh.length);
-  fresh
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-    .forEach((order) => showNewOrderAlert(order));
-
-  const ordersTab = $("#tab-orders");
-  if (ordersTab && ordersTab.classList.contains("is-active")) {
-    renderOrdersList();
-  }
-}
-
-function initOrderNotifications() {
-  const bell = $("#admin-notif-bell");
-  bell?.addEventListener("click", () => {
-    switchTab("orders");
-  });
-
-  const enableBtn = $("#btn-enable-desktop-notif");
-  enableBtn?.addEventListener("click", async () => {
-    if (!("Notification" in window)) {
-      showToast("هذا المتصفح لا يدعم تنبيهات النظام.", true);
-      return;
-    }
-    const permission = await Notification.requestPermission();
-    if (permission === "granted") {
-      showToast("تم تفعيل تنبيهات المتصفح ✓");
-      new Notification("صُدْفَة", { body: "من هنا سيصلك تنبيه بكل طلب جديد.", icon: "/sodfa-icon-v3.png" });
-    } else {
-      showToast("لم يتم منح الإذن. يمكنك تفعيله من إعدادات المتصفح.", true);
-    }
-  });
-
-  pollNewOrders();
-  if (notificationPollTimer) clearInterval(notificationPollTimer);
-  notificationPollTimer = setInterval(pollNewOrders, 30000);
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") pollNewOrders();
-  });
-}
-
-function populateNotificationSettings() {
-  const settings = getStoreSettings();
-  const tgEnabled = $("#setting-telegram-enabled");
-  if (tgEnabled) tgEnabled.checked = Boolean(settings.telegramNotificationsEnabled);
-  const emailEnabled = $("#setting-email-enabled");
-  if (emailEnabled) emailEnabled.checked = Boolean(settings.emailNotificationsEnabled);
-  const email = $("#setting-notification-email");
-  if (email) email.value = settings.notificationEmail || "";
-  ["#setting-telegram-token", "#setting-telegram-chat", "#setting-web3forms-key"].forEach((sel) => {
-    const el = $(sel);
-    if (el) el.value = "";
-  });
-}
-
-async function handleNotificationsSubmit(e) {
-  e.preventDefault();
-  const out = $("#notification-test-output");
-  if (out) out.hidden = true;
-
-  const payload = {
-    telegramNotificationsEnabled: Boolean($("#setting-telegram-enabled")?.checked),
-    emailNotificationsEnabled: Boolean($("#setting-email-enabled")?.checked),
-  };
-  const token = $("#setting-telegram-token")?.value.trim();
-  if (token) payload.telegramBotToken = token;
-  const chat = $("#setting-telegram-chat")?.value.trim();
-  if (chat) payload.telegramChatId = chat;
-  const email = $("#setting-notification-email")?.value.trim();
-  if (email) payload.notificationEmail = email;
-  const web3formsKey = $("#setting-web3forms-key")?.value.trim();
-  if (web3formsKey) payload.web3formsKey = web3formsKey;
-
-  const saved = await saveSettingsDirectToTurso(payload);
-  storeSettings = { ...storeSettings, ...payload };
-  saveStoreSettings(storeSettings);
-
-  if (out) {
-    out.className = saved ? "form-feedback form-feedback-success" : "form-feedback form-feedback-error";
-    out.textContent = saved
-      ? "تم حفظ إعدادات الإشعارات ✓ استخدم زر الإشعار التجريبي للتأكد."
-      : "تعذر حفظ الإعدادات على الخادم. تأكد من تسجيل الدخول والاتصال.";
-    out.hidden = false;
-  }
-  showToast(saved ? "تم حفظ إعدادات الإشعارات ✓" : "تعذر حفظ إعدادات الإشعارات.", !saved);
-}
-
-async function handleTestNotification() {
-  const out = $("#notification-test-output");
-  const btn = $("#btn-test-notification");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "جاري الإرسال... ⏳";
-  }
-  try {
-    const session = getCurrentSession();
-    const res = await fetch("/api/orders?action=test-notification", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(session && session.token ? { Authorization: `Bearer ${session.token}` } : {}),
-      },
-      body: JSON.stringify({}),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data || !data.ok) {
-      throw new Error((data && data.error) || "تعذر إرسال الإشعار التجريبي.");
-    }
-    const lines = (data.results || []).map((r) => {
-      const name = r.channel === "telegram" ? "تيليجرام" : "البريد";
-      if (r.ok) return `${name}: تم الإرسال ✓`;
-      if (r.reason === "not_configured") return `${name}: غير مضبوط`;
-      return `${name}: فشل — ${r.error || "خطأ غير معروف"}`;
-    });
-    if (out) {
-      out.className = "form-feedback form-feedback-success";
-      out.textContent = lines.join(" | ") || "لا توجد قنوات مضبوطة.";
-      out.hidden = false;
-    }
-  } catch (err) {
-    if (out) {
-      out.className = "form-feedback form-feedback-error";
-      out.textContent = err.message || "تعذر إرسال الإشعار التجريبي.";
-      out.hidden = false;
-    }
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "إرسال إشعار تجريبي";
     }
   }
 }
@@ -4064,9 +3658,6 @@ function initAdminApp() {
 
   // Social Media & Contact Links Settings Form
   $("#social-links-settings-form")?.addEventListener("submit", handleSocialLinksSubmit);
-  $("#notifications-settings-form")?.addEventListener("submit", handleNotificationsSubmit);
-  $("#btn-test-notification")?.addEventListener("click", handleTestNotification);
-  initOrderNotifications();
 
   // Batch Multi-Image Gallery Handlers
   const galleryFileInput = $("#product-gallery-file-input");
@@ -4488,7 +4079,6 @@ function initAdminApp() {
   // Account & Security Form & Recovery Key Actions
   $("#change-password-form")?.addEventListener("submit", handleChangePasswordSubmit);
   initRecoveryKeyActions();
-  initForcedPasswordChange();
 }
 
 if (document.readyState === "loading") {

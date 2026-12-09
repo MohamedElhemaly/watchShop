@@ -67,27 +67,18 @@ test("API: GET /api/store returns complete storefront state with Cache-Control n
 });
 
 test("API: Admin authentication and RBAC via /api/auth", async () => {
-  // Set known test passwords. Nothing is seeded with a published password any more.
+  // Ensure default seeded passwords
   const db = getDb();
-  const { hashPassword, getMasterRecoveryKey, ensureInitialized } = await import("../api/_db.js");
-  // Seed first: initialization writes the super admin row, so the password must be set after it.
-  await ensureInitialized();
-  for (const table of ["admins", "admin_users"]) {
-    await db.execute({
-      sql: `UPDATE ${table} SET password_hash = ?, must_change_password = 0 WHERE username = 'admin';`,
-      args: [hashPassword("Test@Admin#2026")],
-    });
-    await db.execute({
-      sql: `UPDATE ${table} SET password_hash = ?, must_change_password = 0 WHERE username = 'hager';`,
-      args: [hashPassword("Hager@Test#2026")],
-    });
-  }
+  await db.execute({
+    sql: "UPDATE admins SET password_hash = ? WHERE username = 'hager';",
+    args: [signAdminToken ? (await import("../api/_db.js")).hashPassword("hager2026") : ""],
+  });
 
   // 1. Super Admin login
   const loginMock = createMockReqRes({
     method: "POST",
     query: { action: "login" },
-    body: { username: "admin", password: "Test@Admin#2026" },
+    body: { username: "admin", password: "Daffa@2026#Super" },
   });
   await authHandler(loginMock.req, loginMock.res);
 
@@ -102,7 +93,7 @@ test("API: Admin authentication and RBAC via /api/auth", async () => {
   const hagerLogin = createMockReqRes({
     method: "POST",
     query: { action: "login" },
-    body: { username: "hager", password: "Hager@Test#2026" },
+    body: { username: "hager", password: "hager2026" },
   });
   await authHandler(hagerLogin.req, hagerLogin.res);
   assert.equal(hagerLogin.res.statusCode, 200);
@@ -131,7 +122,7 @@ test("API: Admin authentication and RBAC via /api/auth", async () => {
     query: { action: "recover" },
     body: {
       username: tempUser,
-      recoveryKey: await getMasterRecoveryKey(db),
+      recoveryKey: "DAFFA-RCV-9941-K7M3-SEC",
       newPassword: "newTempPassword2026",
     },
   });

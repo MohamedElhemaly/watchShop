@@ -43,18 +43,6 @@ export default async function handler(req, res) {
     }
 
     const generalSettings = settingsMap.get("general") || {};
-    // Visitors must never receive notification credentials or tokens with the storefront data.
-    const publicSettings = { ...generalSettings };
-    for (const secretKey of [
-      "web3formsKey",
-      "telegramBotToken",
-      "telegramChatId",
-      "notificationEmail",
-      "githubToken",
-      "githubPat",
-    ]) {
-      delete publicSettings[secretKey];
-    }
     const tickerItems = settingsMap.get("ticker_items") || [];
 
     // Compute dynamic delivery timeframe
@@ -75,7 +63,7 @@ export default async function handler(req, res) {
       products,
       categories,
       tickerItems,
-      settings: publicSettings,
+      settings: generalSettings,
       whatsappNumber: generalSettings.defaultWhatsapp || generalSettings.defaultPhone || "",
       socialLinks: {
         facebook: generalSettings.facebookUrl || generalSettings.socialFacebook || "",

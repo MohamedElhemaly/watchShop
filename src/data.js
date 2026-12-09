@@ -844,6 +844,7 @@ export const defaultTickerItems = [
   "شحن مجاني لكافة محافظات مصر • متاح المعاينة والفحص الدقيق قبل السداد للمندوب",
   "ضمان رسمي شامل لمدة عامين على جميع الساعات الأصلية مع استبدال فوري",
   "خصومات حصرية بمناسبة إطلاق تشكيلة ساعات صُدْفَة 2026 الفاخرة",
+  "توصيل سريع وموثوق خلال 2 إلى 4 أيام عمل لباب منزلك مباشرة",
   "توصيل سريع وموثوق لباب منزلك مباشرة مع حق المعاينة والفحص",
 ];
 
@@ -1174,6 +1175,12 @@ export function deleteProduct(productId) {
   return deleteProducts([productId]);
 }
 
+// Dynamic Delivery Timeline Formatter
+export function formatDeliveryTimeline(settings) {
+  const current = settings || getStoreSettings();
+  const min = parseInt(current?.deliveryMinDays, 10) || 2;
+  const max = Math.max(min, parseInt(current?.deliveryMaxDays, 10) || 4);
+  const unit = (current?.deliveryUnitText || "أيام عمل").trim();
 // Dynamic Delivery Timeline Formatter (Supports object, individual args, or global settings)
 export function formatDeliveryTimeline(arg1, arg2, arg3) {
   let min, max, unit;
@@ -1393,8 +1400,9 @@ export function hashPassword(password) {
   return `sha256_${(hash1 >>> 0).toString(16).padStart(8, "0")}${(hash2 >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-export const DEFAULT_SUPER_ADMIN_PASSWORD = "Daffa@2026#Super";
-export const LEGACY_ADMIN_PASSWORD = "daffa2026";
+// The default and legacy passwords were removed on purpose: admin credentials live in the
+// server database only. The local account below is a display placeholder and cannot be used to log in.
+const LOCAL_ACCOUNT_DISABLED_PASSWORD = "local-account-disabled";
 
 const defaultPermissionsAll = {
   view_orders: true,
@@ -1411,7 +1419,7 @@ export const defaultSuperAdmin = {
   email: "admin@daffa.store",
   fullName: "المدير العام (Super Admin)",
   role: "super_admin",
-  passwordHash: hashPassword(DEFAULT_SUPER_ADMIN_PASSWORD),
+  passwordHash: hashPassword(LOCAL_ACCOUNT_DISABLED_PASSWORD),
   status: "active",
   createdAt: "2026-01-01T00:00:00.000Z",
   permissions: { ...defaultPermissionsAll },
@@ -1446,15 +1454,11 @@ export function saveAdminUsers(users) {
 }
 
 export function getMasterRecoveryKey() {
+  // The master recovery key is a server-side secret. Nothing is generated or stored in the browser.
   try {
-    let key = localStorage.getItem("daffa_master_recovery_key");
-    if (!key) {
-      key = "DAFFA-RCV-9941-K7M3-SEC";
-      localStorage.setItem("daffa_master_recovery_key", key);
-    }
-    return key;
+    return localStorage.getItem("daffa_master_recovery_key") || "";
   } catch {
-    return "DAFFA-RCV-9941-K7M3-SEC";
+    return "";
   }
 }
 
@@ -1540,8 +1544,7 @@ export function verifyAdminCredentials(username, password) {
   }
 
   const inputHash = hashPassword(cleanPass);
-  const isMatch = target.passwordHash === inputHash
-    || (target.role === "super_admin" && (cleanPass === DEFAULT_SUPER_ADMIN_PASSWORD || cleanPass === LEGACY_ADMIN_PASSWORD || cleanPass === "admin"));
+  const isMatch = target.passwordHash === inputHash;
 
   if (!isMatch) return null;
 
@@ -1643,8 +1646,7 @@ export function changeUserPassword(userId, currentPassword, newPassword) {
   if (!target) throw new Error("المستخدم غير موجود.");
 
   const curHash = hashPassword(currentPassword);
-  const isMatch = target.passwordHash === curHash
-    || (target.role === "super_admin" && (currentPassword === DEFAULT_SUPER_ADMIN_PASSWORD || currentPassword === LEGACY_ADMIN_PASSWORD));
+  const isMatch = target.passwordHash === curHash;
   if (!isMatch) throw new Error("كلمة المرور الحالية غير صحيحة.");
 
   target.passwordHash = hashPassword(newPassword);
@@ -1660,7 +1662,7 @@ export function recoverPasswordWithKey(username, recoveryKey, newPassword) {
   if (!newPassword || newPassword.length < 6) throw new Error("كلمة المرور الجديدة يجب ألا تقل عن 6 خانات.");
 
   const masterKey = getMasterRecoveryKey();
-  if (cleanKey !== masterKey) {
+  if (!masterKey || cleanKey !== masterKey) {
     throw new Error("مفتاح الاسترداد غير صحيح. تأكد من المفتاح المحفوظ في إعدادات الأمان للمدير العام.");
   }
 

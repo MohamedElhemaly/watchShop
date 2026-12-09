@@ -134,10 +134,21 @@ function renderNewsTicker(force = false) {
 
   tickerBar.hidden = false;
 
+  const speed = currentSettings.tickerSpeed || "medium";
+  const duration = speed === "slow" ? "42s" : speed === "fast" ? "18s" : "28s";
+
   const duration = getTickerDuration(currentSettings);
   const rawItems = getTickerItems();
   const announcement = (currentSettings.announcement || currentSettings.announcementBar || "").trim();
 
+  let displayItems = Array.isArray(rawItems) ? [...rawItems] : [];
+  if (announcement) {
+    if (!displayItems.includes(announcement)) {
+      displayItems.unshift(announcement);
+    }
+  }
+
+  if (displayItems.length === 0) {
   let displayItems = [];
   if (Array.isArray(rawItems) && rawItems.length > 0) {
     displayItems = [...rawItems];
@@ -146,8 +157,10 @@ function renderNewsTicker(force = false) {
   } else {
     displayItems = [
       "شحن مجاني لكافة محافظات مصر • متاح المعاينة والفحص الدقيق قبل السداد للمندوب",
+      "ضمان رسمي شامل لمدة عامين على جميع الساعات الأصلية مع استبدال فوري",
       "ضمان رسمي شامل على جميع الساعات الأصلية مع استبدال فوري",
       "خصومات حصرية بمناسبة إطلاق تشكيلة ساعات صُدْفَة 2026 الفاخرة",
+      "توصيل سريع وموثوق خلال 2 إلى 4 أيام عمل لباب منزلك مباشرة",
       "توصيل سريع وموثوق لباب منزلك مباشرة مع حق المعاينة والفحص",
     ];
   }
@@ -161,6 +174,9 @@ function renderNewsTicker(force = false) {
 
   track.style.setProperty("--ticker-duration", duration);
 
+  // Ensure enough repetitions per segment so it fills any wide display seamlessly (minimum 20 repetitions)
+  const minItemsPerSegment = 20;
+  const repeatCount = Math.max(3, Math.ceil(minItemsPerSegment / displayItems.length));
   // Ensure enough repetitions per segment so it fills any wide display seamlessly (minimum 25 repetitions)
   const minItemsPerSegment = 25;
   const repeatCount = Math.max(3, Math.ceil(minItemsPerSegment / Math.max(1, displayItems.length)));
@@ -185,67 +201,10 @@ function renderNewsTicker(force = false) {
 
 // ----------------------------------------------------
 // STORE OWNER BACKGROUND NOTIFICATIONS
+// Moved to the server: it sends the owner's Telegram and email alerts when the order is saved,
+// so the bot token never reaches a visitor's browser.
 // ----------------------------------------------------
-async function notifyStoreOwner(order, settings = currentSettings) {
-  const tasks = [];
 
-  // 1. Email notification via Web3Forms
-  if (settings.emailNotificationsEnabled && settings.web3formsKey) {
-    const emailPayload = {
-      access_key: settings.web3formsKey,
-      subject: `طلب شراء جديد #${order.id} من متجر صُدْفَة`,
-      from_name: "متجر صُدْفَة للساعات",
-      order_id: order.id,
-      customer_name: order.customerName,
-      phone: order.phone,
-      governorate: order.governorate,
-      city: order.city,
-      address: order.address,
-      notes: order.notes,
-      total: `${formatEgp(order.totalAmount)} ج.م`,
-      items: order.items.map((i) => `${i.name} (عدد: ${i.quantity}, سعر: ${i.price} ج.م)`).join(" | "),
-    };
-
-    tasks.push(
-      fetch("https://api.web3forms.com/submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(emailPayload),
-      }).catch((err) => console.warn("Email dispatch error:", err))
-    );
-  }
-
-  // 2. Telegram Bot notification
-  if (settings.telegramNotificationsEnabled && settings.telegramBotToken && settings.telegramChatId) {
-    const itemsLines = order.items
-      .map((i) => `• <b>${safeText(i.name)}</b> × ${i.quantity} ${i.color ? `(${safeText(i.color)})` : ""} — ${formatEgp(i.price * i.quantity)} ج.م`)
-      .join("\n");
-
-    const tgMessage = `🔔 <b>طلب شراء جديد في متجر صُدْفَة</b>\n\n` +
-      `<b>رقم الطلب:</b> <code>#${order.id}</code>\n` +
-      `<b>العميل:</b> ${safeText(order.customerName)}\n` +
-      `<b>الهاتف:</b> <code>${safeText(order.phone)}</code>\n` +
-      `<b>المحافظة:</b> ${safeText(order.governorate)} — ${safeText(order.city)}\n` +
-      `<b>العنوان:</b> ${safeText(order.address)}\n\n` +
-      `<b>المنتجات:</b>\n${itemsLines}\n\n` +
-      `<b>الإجمالي:</b> <b>${formatEgp(order.totalAmount)} ج.م</b> (الدفع عند الاستلام)\n` +
-      `<b>الملاحظات:</b> ${safeText(order.notes || "لا توجد")}`;
-
-    tasks.push(
-      fetch(`https://api.telegram.org/bot${encodeURIComponent(settings.telegramBotToken)}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: settings.telegramChatId,
-          text: tgMessage,
-          parse_mode: "HTML",
-        }),
-      }).catch((err) => console.warn("Telegram dispatch error:", err))
-    );
-  }
-
-  Promise.allSettled(tasks);
-}
 function applyStoreSettings(settings = currentSettings) {
   currentSettings = settings;
 
@@ -1260,8 +1219,8 @@ function handleCheckoutSubmit(e) {
     }).catch(() => { });
   } catch { }
 
-  // 3. Fire background notifications (Telegram / Web3Forms) without blocking UI
-  notifyStoreOwner(orderData, currentSettings);
+  // 3. The server sends the owner's alerts (Telegram / email) when it saves the order.
+  //    The browser no longer needs the bot token, so it never receives it.
 
   // 3. Success View Display
   $("#checkout-form-view")?.setAttribute("hidden", "");
@@ -1707,6 +1666,7 @@ function initApp() {
   });
 
   window.addEventListener("daffa:ticker-updated", () => {
+    renderNewsTicker();
     renderNewsTicker(true);
   });
 }

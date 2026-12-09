@@ -156,41 +156,30 @@ test("hashPassword produces deterministic SHA-256 equivalent hash", () => {
   assert.ok(h1.startsWith("sha256_"));
 });
 
-test("verifyAdminCredentials handles Super Admin and invalid logins", () => {
+test("verifyAdminCredentials rejects the previously published passwords", () => {
   globalThis.localStorage.clear();
 
-  // Super Admin login with official credentials
-  const superAdmin = verifyAdminCredentials("admin", "Daffa@2026#Super");
-  assert.ok(superAdmin);
-  assert.equal(superAdmin.role, "super_admin");
-  assert.equal(superAdmin.username, "admin");
+  // The passwords that used to ship in the repo and in the admin page must no longer work.
+  assert.equal(verifyAdminCredentials("admin", "Daffa@2026#Super"), null);
+  assert.equal(verifyAdminCredentials("admin", "daffa2026"), null);
+  assert.equal(verifyAdminCredentials("admin", "admin"), null);
 
-  // Case insensitive username
-  const caseTest = verifyAdminCredentials("ADMIN", "Daffa@2026#Super");
-  assert.ok(caseTest);
-
-  // Invalid password returns null
-  assert.equal(verifyAdminCredentials("admin", "WrongPassword123"), null);
-  // Unknown username returns null
-  assert.equal(verifyAdminCredentials("nonexistent", "Daffa@2026#Super"), null);
+  // A locally created account still logs in with the password it was created with.
+  const created = createAdminUser({ fullName: "مشرف محلي", username: "local_admin", password: "Local@Pass123" });
+  const loggedIn = verifyAdminCredentials("local_admin", "Local@Pass123");
+  assert.ok(loggedIn);
+  assert.equal(loggedIn.id, created.id);
+  assert.equal(verifyAdminCredentials("local_admin", "WrongPassword123"), null);
+  assert.equal(verifyAdminCredentials("nonexistent", "Local@Pass123"), null);
 });
 
-test("recoverPasswordWithKey resets password with master recovery key", () => {
+test("getMasterRecoveryKey is empty until a key is set locally", () => {
   globalThis.localStorage.clear();
-  const masterKey = getMasterRecoveryKey();
-  assert.ok(masterKey);
 
-  // Reset admin password via master recovery key
-  const recoveredUser = recoverPasswordWithKey("admin", masterKey, "NewPass@2026#Secure");
-  assert.ok(recoveredUser);
-
-  // Check login with new password
-  const loggedIn = verifyAdminCredentials("admin", "NewPass@2026#Secure");
-  assert.ok(loggedIn);
-
-  // Rejection with bad key
+  // No key is compiled in any more, so recovery must refuse instead of matching a constant.
+  assert.equal(getMasterRecoveryKey(), "");
   assert.throws(() => {
-    recoverPasswordWithKey("admin", "INVALID-KEY-1234", "AnyNewPassword");
+    recoverPasswordWithKey("admin", "DAFFA-RCV-9941-K7M3-SEC", "NewPass@2026#Secure");
   }, /مفتاح الاسترداد غير صحيح/);
 });
 
@@ -201,7 +190,8 @@ test("Super Admin has all permissions unconditionally", () => {
   globalThis.localStorage.clear();
   globalThis.sessionStorage.clear();
 
-  const superAdmin = verifyAdminCredentials("admin", "Daffa@2026#Super");
+  const superAdmin = getAdminUsers().find((u) => u.role === "super_admin");
+  assert.ok(superAdmin);
   setAdminSession({
     userId: superAdmin.id,
     username: superAdmin.username,

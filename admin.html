@@ -37,6 +37,9 @@
           <span>معاينة المتجر المباشر</span>
           <span aria-hidden="true">↗</span>
         </a>
+        <button id="admin-notif-bell" class="admin-button admin-button-quiet" type="button" aria-label="إشعارات الطلبات الجديدة">
+          🔔 <span id="admin-notif-badge" class="nav-counter-badge" hidden>0</span>
+        </button>
         <button id="admin-logout-btn" class="admin-button admin-button-quiet" type="button">تسجيل الخروج</button>
       </div>
     </header>
@@ -82,9 +85,7 @@
             </button>
           </form>
 
-          <div class="login-footer-hint">
-            <small>المشرف الافتراضي الأولي: <code>admin</code> / <code>Daffa@2026#Super</code></small>
-          </div>
+          <!-- removed: default credentials must never be printed in the page -->
         </div>
 
         <!-- Password Recovery Card (Hidden Initially) -->
@@ -106,8 +107,8 @@
 
             <label class="form-field">
               <span>مفتاح الاسترداد الرئيسي (Master Recovery Key)</span>
-              <input id="recovery-key" type="text" required placeholder="DAFFA-RCV-XXXX-XXXX-SEC" dir="ltr" class="font-mono" />
-              <small class="field-hint">يتم استخراجه من إعدادات الأمان الخاصة بالمدير العام.</small>
+              <input id="recovery-key" type="text" required placeholder="SODFA-XXXX-XXXX-XXXX" dir="ltr" class="font-mono" />
+              <small class="field-hint">المفتاح محفوظ على الخادم فقط. اطلبه من المدير العام.</small>
             </label>
 
             <div class="form-row-2">
@@ -131,6 +132,30 @@
             <button type="button" class="admin-button admin-button-secondary" id="btn-back-to-login">
               العودة لشاشة الدخول الرئيسية
             </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Forced password rotation gate (shown once after the published credentials were removed) -->
+      <section id="force-password-change" class="admin-login-view" hidden aria-labelledby="force-pass-title">
+        <div class="login-card">
+          <div class="login-brand-header">
+            <span class="admin-kicker">خطوة أمان مطلوبة</span>
+            <h2 id="force-pass-title">تعيين كلمة مرور جديدة</h2>
+            <p>كلمة المرور الحالية أصبحت معروفة للعامة. عيّن كلمة مرور جديدة قبل استخدام اللوحة.</p>
+          </div>
+          <form id="force-password-form" class="login-form">
+            <label class="form-field">
+              <span>كلمة المرور الجديدة</span>
+              <input id="force-pass-new" type="password" required minlength="10" autocomplete="new-password" placeholder="••••••••" />
+            </label>
+            <label class="form-field">
+              <span>تأكيد كلمة المرور</span>
+              <input id="force-pass-confirm" type="password" required minlength="10" autocomplete="new-password" placeholder="••••••••" />
+            </label>
+            <div id="force-pass-error" class="form-feedback form-feedback-error" hidden></div>
+            <button class="admin-button admin-button-primary" type="submit">حفظ ومتابعة <span aria-hidden="true">←</span></button>
+            <button class="admin-button admin-button-secondary" type="button" id="force-pass-logout">تسجيل الخروج</button>
           </form>
         </div>
       </section>
@@ -189,6 +214,9 @@
           </button>
           <button class="admin-tab-btn" type="button" data-tab="orders" data-permission="view_orders" role="tab" aria-selected="false">
             📦 طلبات العملاء <span id="admin-orders-counter-badge" class="nav-counter-badge" hidden>0</span>
+          </button>
+          <button class="admin-tab-btn" type="button" data-tab="notifications" data-permission="manage_delivery_settings" role="tab" aria-selected="false">
+            🔔 إشعارات الطلبات
           </button>
           <button class="admin-tab-btn" type="button" data-tab="hero-settings" data-permission="manage_storefront" role="tab" aria-selected="false">
             🎬 الواجهة والفيديو
@@ -542,6 +570,84 @@
           </div>
         </section>
 
+        <!-- TAB: ORDER NOTIFICATIONS -->
+        <section id="tab-notifications" class="admin-tab-content">
+          <div class="settings-card">
+            <div class="settings-card-header">
+              <span class="admin-kicker">تنبيهات الطلبات</span>
+              <h2>إشعارات الطلبات الجديدة</h2>
+              <p>اختر كيف يصلك تنبيه بكل طلب جديد مع تفاصيله: تيليجرام على الموبايل، أو بريد إلكتروني، مع تنبيه فوري داخل اللوحة.</p>
+            </div>
+
+            <form id="notifications-settings-form" class="settings-form-layout">
+              <div class="notification-channel-box">
+                <h3 style="margin:0 0 10px; font-size:15px; color:var(--teal-950);">تيليجرام (الأسرع للموبايل)</h3>
+                <label class="checkbox-label" style="margin-bottom:10px;">
+                  <input type="checkbox" id="setting-telegram-enabled" />
+                  <span>إرسال رسالة تيليجرام عند كل طلب جديد</span>
+                </label>
+                <div class="form-row-2">
+                  <label class="form-field">
+                    <span>رمز البوت (Bot Token)</span>
+                    <input id="setting-telegram-token" type="password" placeholder="محفوظ مسبقاً — اتركه فارغاً للإبقاء عليه" dir="ltr" autocomplete="off" />
+                  </label>
+                  <label class="form-field">
+                    <span>معرّف المحادثة (Chat ID)</span>
+                    <input id="setting-telegram-chat" type="text" placeholder="محفوظ مسبقاً — اتركه فارغاً للإبقاء عليه" dir="ltr" />
+                  </label>
+                </div>
+                <small class="field-hint" style="display:block; margin-top:6px;">
+                  من تيليجرام: افتح <code>@BotFather</code> واعمل بوت جديد وخد الرمز، ابعت له أي رسالة، وبعدين افتح
+                  <code>api.telegram.org/bot&lt;الرمز&gt;/getUpdates</code> وخد <code>chat.id</code>.
+                </small>
+              </div>
+
+              <div class="notification-channel-box" style="margin-top:16px;">
+                <h3 style="margin:0 0 10px; font-size:15px; color:var(--teal-950);">بريد إلكتروني</h3>
+                <label class="checkbox-label" style="margin-bottom:10px;">
+                  <input type="checkbox" id="setting-email-enabled" />
+                  <span>إرسال إشعار بالبريد عند كل طلب جديد</span>
+                </label>
+                <div class="form-row-2">
+                  <label class="form-field">
+                    <span>البريد الذي يصله الإشعار</span>
+                    <input id="setting-notification-email" type="email" placeholder="you@example.com" dir="ltr" />
+                  </label>
+                  <label class="form-field">
+                    <span>مفتاح Web3Forms</span>
+                    <input id="setting-web3forms-key" type="password" placeholder="محفوظ مسبقاً — اتركه فارغاً للإبقاء عليه" dir="ltr" autocomplete="off" />
+                  </label>
+                </div>
+                <small class="field-hint" style="display:block; margin-top:6px;">
+                  المفتاح المجاني من web3forms.com يُرسل الإشعار إلى البريد المكتوب هنا.
+                </small>
+              </div>
+
+              <div class="notification-channel-box" style="margin-top:16px;">
+                <h3 style="margin:0 0 10px; font-size:15px; color:var(--teal-950);">تنبيه داخل اللوحة والمتصفح</h3>
+                <p style="margin:0 0 10px; font-size:12.5px; color:var(--ink-muted);">
+                  اللوحة تسأل الخادم عن الطلبات الجديدة كل 30 ثانية، وتظهر تنبيهًا بالطلب وتفاصيله. لتشغيل تنبيه المتصفح
+                  (يظهر حتى لو اللوحة في الخلفية) اضغط الزر أدناه ووافق على الإذن.
+                </p>
+                <button type="button" id="btn-enable-desktop-notif" class="admin-button admin-button-secondary">
+                  تفعيل تنبيهات المتصفح
+                </button>
+              </div>
+
+              <div class="form-actions-row" style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
+                <button class="admin-button admin-button-primary" type="submit">
+                  حفظ إعدادات الإشعارات <span aria-hidden="true">✓</span>
+                </button>
+                <button type="button" id="btn-test-notification" class="admin-button admin-button-secondary">
+                  إرسال إشعار تجريبي
+                </button>
+              </div>
+
+              <div id="notification-test-output" class="form-feedback" hidden></div>
+            </form>
+          </div>
+        </section>
+
         <!-- TAB 2: HERO, VIDEO & BANNER SETTINGS -->
         <section id="tab-hero-settings" class="admin-tab-content">
           <div class="settings-card">
@@ -642,6 +748,9 @@
                 <label class="form-field">
                   <span>سرعة حركة الشريط التمريري</span>
                   <select id="setting-ticker-speed">
+                    <option value="slow">بطيء (38 ثانية)</option>
+                    <option value="medium" selected>متوسط (26 ثانية - موصى به)</option>
+                    <option value="fast">سريع (16 ثانية)</option>
                     <option value="ultra-slow">فائق الهدوء (150 ثانية - مريح للقراءة المتأنية)</option>
                     <option value="very-slow">بطيء جداً (120 ثانية)</option>
                     <option value="slow">متأنٍ ومريح (90 ثانية)</option>
@@ -1090,7 +1199,7 @@
               </div>
 
               <div class="recovery-key-box">
-                <code id="master-recovery-key-display" class="key-display">DAFFA-RCV-9941-K7M3-SEC</code>
+                <code id="master-recovery-key-display" class="key-display" data-loaded="false">••••••••••••••••</code>
                 <div class="key-actions">
                   <button type="button" class="admin-button admin-button-secondary" id="btn-copy-recovery-key">
                     نسخ المفتاح 📋

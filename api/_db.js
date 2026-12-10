@@ -18,6 +18,7 @@ try {
 let dbClient = null;
 let isInitialized = false;
 let initPromise = null;
+let SESSIONS_VALID_AFTER = 0;
 
 // No secret is compiled into the code. The signing secret and the master recovery key come
 // from the environment, or are generated once and stored in store_meta on the server.
@@ -90,6 +91,32 @@ export async function rotateMasterRecoveryKey(db) {
   return created;
 }
 
+/** Stores a recovery key chosen by the super admin. The API never returns its value. */
+export async function setMasterRecoveryKey(db, value) {
+  const client = db || getDb();
+  const clean = String(value || "").trim();
+  await client.execute({
+    sql: "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?);",
+    args: [SECRET_META_KEYS.recovery, clean],
+  });
+  return clean.length;
+}
+
+/** Invalidates every admin token issued before now. */
+export async function setSessionsValidAfter(db, timestampSeconds) {
+  const client = db || getDb();
+  const stamp =
+    timestampSeconds === undefined || timestampSeconds === null
+      ? Math.floor(Date.now() / 1000)
+      : Number(timestampSeconds) || 0;
+  await client.execute({
+    sql: "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?);",
+    args: ["sessions_valid_after", String(stamp)],
+  });
+  SESSIONS_VALID_AFTER = stamp;
+  return stamp;
+}
+
 function bootstrapSuperAdminPassword() {
   const fromEnv = String(process.env.SODFA_SUPER_ADMIN_PASSWORD || "").trim();
   return fromEnv || randomBytes(18).toString("base64url");
@@ -100,8 +127,9 @@ function bootstrapSuperAdminPassword() {
  */
 export function signAdminToken(payload, expiresInSeconds = 86400 * 7) {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
-  const data = Buffer.from(JSON.stringify({ ...payload, exp })).toString("base64url");
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const exp = issuedAt + expiresInSeconds;
+  const data = Buffer.from(JSON.stringify({ ...payload, iat: issuedAt, exp })).toString("base64url");
   if (!RESOLVED_JWT_SECRET) throw new Error("JWT signing secret is not available yet.");
   const signature = createHmac("sha256", RESOLVED_JWT_SECRET).update(`${header}.${data}`).digest("base64url");
   return `${header}.${data}.${signature}`;
@@ -121,6 +149,8 @@ export function verifyAdminToken(token) {
   try {
     const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+    // Every session issued before the last invalidation is refused, even with a valid signature.
+    if (SESSIONS_VALID_AFTER && Number(payload.iat || 0) < SESSIONS_VALID_AFTER) return null;
     return payload;
   } catch {
     return null;
@@ -586,6 +616,15 @@ export async function ensureInitialized() {
       );
     }
     await readOrCreateSecret(db, SECRET_META_KEYS.recovery, () => generateRecoveryKey());
+
+    // Sessions issued before this stamp are refused by verifyAdminToken.
+    try {
+      const cutoffRow = await db.execute(
+        "SELECT value FROM store_meta WHERE key = 'sessions_valid_after' LIMIT 1;"
+      );
+      SESSIONS_VALID_AFTER =
+        cutoffRow.rows && cutoffRow.rows[0] ? Number(cutoffRow.rows[0].value) || 0 : 0;
+    } catch {}
 
     // 4. One-time rotation: the old admin passwords were published in the public repo, so every
     //    account that existed before this fix must set a new password before it can be used.

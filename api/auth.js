@@ -59,10 +59,8 @@ export default async function handler(req, res) {
         return res.status(403).json({ ok: false, error: "هذه الصلاحية مخصصة للمدير العام فقط." });
       }
       const recoveryKey = await getMasterRecoveryKey(db);
-      if (!recoveryKey) {
-        return res.status(404).json({ ok: false, error: "مفتاح الاسترداد غير مهيأ بعد." });
-      }
-      return res.status(200).json({ ok: true, recoveryKey });
+      // The key is a server-side secret. The API reports only whether one exists, never its value.
+      return res.status(200).json({ ok: true, configured: Boolean(recoveryKey) });
     }
 
     return res.status(400).json({ ok: false, error: "إجراء غير معروف." });
@@ -135,6 +133,15 @@ export default async function handler(req, res) {
 
       if (!username || !recoveryKey || !newPassword) {
         return res.status(400).json({ ok: false, error: "يرجى تعبئة كافة الحقول المطلوبة." });
+      }
+
+      // Recovery moved inside the dashboard: it needs a signed-in super admin as well as the key.
+      const actingAdmin = await authenticateAdmin(req);
+      if (!actingAdmin || actingAdmin.role !== "super_admin") {
+        return res.status(403).json({
+          ok: false,
+          error: "الاسترداد متاح من داخل لوحة التحكم بحساب المدير العام فقط.",
+        });
       }
 
       const expectedKey = await getMasterRecoveryKey(db);
@@ -217,8 +224,22 @@ export default async function handler(req, res) {
       if (!admin || admin.role !== "super_admin") {
         return res.status(403).json({ ok: false, error: "هذه الصلاحية مخصصة للمدير العام فقط." });
       }
-      const recoveryKey = await rotateMasterRecoveryKey(db);
-      return res.status(200).json({ ok: true, recoveryKey });
+      const provided = String((req.body || {}).recoveryKey || "").trim();
+      if (provided.length < 12) {
+        return res.status(400).json({ ok: false, error: "مفتاح الاسترداد يجب ألا يقل عن 12 خانة." });
+      }
+      await setMasterRecoveryKey(db, provided);
+      return res.status(200).json({ ok: true, message: "تم حفظ مفتاح الاسترداد على الخادم." });
+    }
+
+    // B3. Sign every admin out everywhere: tokens issued before this moment stop working.
+    if (action === "invalidate-sessions") {
+      const admin = await authenticateAdmin(req);
+      if (!admin || admin.role !== "super_admin") {
+        return res.status(403).json({ ok: false, error: "هذه الصلاحية مخصصة للمدير العام فقط." });
+      }
+      const invalidatedAt = await setSessionsValidAfter(db);
+      return res.status(200).json({ ok: true, invalidatedAt });
     }
 
     // C. Change Password (Authenticated Admin)

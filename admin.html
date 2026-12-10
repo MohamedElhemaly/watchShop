@@ -75,7 +75,6 @@
                 <input type="checkbox" id="login-remember-me" checked />
                 <span>تذكرني على هذا الجهاز</span>
               </label>
-              <button type="button" class="link-button" id="btn-open-recovery">نسيت كلمة المرور؟</button>
             </div>
 
             <div id="login-error" class="form-feedback form-feedback-error" hidden></div>
@@ -88,52 +87,6 @@
           <!-- removed: default credentials must never be printed in the page -->
         </div>
 
-        <!-- Password Recovery Card (Hidden Initially) -->
-        <div class="login-card recovery-card" id="login-card-recovery" hidden>
-          <div class="login-brand-header">
-            <div class="login-icon-box">
-              <img src="/sodfa-icon-v3.png" alt="" />
-            </div>
-            <span class="admin-kicker">استعادة كلمة المرور</span>
-            <h2>استرداد حساب الإدارة</h2>
-            <p>أدخل اسم المستخدم ومفتاح الاسترداد الرئيسي (Master Recovery Key) لتعيين كلمة مرور جديدة فوراً.</p>
-          </div>
-
-          <form id="admin-recovery-form" class="login-form">
-            <label class="form-field">
-              <span>اسم المستخدم للحساب</span>
-              <input id="recovery-username" type="text" required placeholder="admin" />
-            </label>
-
-            <label class="form-field">
-              <span>مفتاح الاسترداد الرئيسي (Master Recovery Key)</span>
-              <input id="recovery-key" type="text" required placeholder="SODFA-XXXX-XXXX-XXXX" dir="ltr" class="font-mono" />
-              <small class="field-hint">المفتاح محفوظ على الخادم فقط. اطلبه من المدير العام.</small>
-            </label>
-
-            <div class="form-row-2">
-              <label class="form-field">
-                <span>كلمة المرور الجديدة</span>
-                <input id="recovery-new-password" type="password" required minlength="6" placeholder="••••••••" />
-              </label>
-              <label class="form-field">
-                <span>تأكيد كلمة المرور الجديدة</span>
-                <input id="recovery-confirm-password" type="password" required minlength="6" placeholder="••••••••" />
-              </label>
-            </div>
-
-            <div id="recovery-error" class="form-feedback form-feedback-error" hidden></div>
-            <div id="recovery-success" class="form-feedback form-feedback-success" hidden></div>
-
-            <button id="recovery-submit-btn" class="admin-button admin-button-primary" type="submit">
-              تعيين كلمة المرور والدخول <span aria-hidden="true">✓</span>
-            </button>
-
-            <button type="button" class="admin-button admin-button-secondary" id="btn-back-to-login">
-              العودة لشاشة الدخول الرئيسية
-            </button>
-          </form>
-        </div>
       </section>
 
       <!-- Forced password rotation gate (shown once after the published credentials were removed) -->
@@ -1192,21 +1145,56 @@
               <div class="settings-card-header">
                 <span class="admin-kicker">الأمان المتقدم (للمدير العام فقط)</span>
                 <h2>مفتاح الاسترداد الرئيسي (Master Recovery Key)</h2>
-                <p>يسمح لك هذا المفتاح باستعادة التحكم في أي حساب مشرف أو تعيين كلمة مرور جديدة من شاشة الدخول دون الحاجة لخدمات بريد خارجية.</p>
+                <p>يُحفظ المفتاح على الخادم فقط ولا يظهر في الصفحة. تستخدمه من هنا، بعد تسجيل الدخول، لتعيين كلمة مرور جديدة لأي حساب مشرف.</p>
               </div>
 
               <div class="recovery-key-box">
-                <code id="master-recovery-key-display" class="key-display" data-loaded="false">••••••••••••••••</code>
+                <label class="form-field" style="margin: 0;">
+                  <span>مفتاح استرداد جديد</span>
+                  <input id="new-recovery-key-input" type="password" dir="ltr" autocomplete="new-password"
+                    placeholder="اكتب مفتاحاً من 12 خانة أو أكثر" />
+                </label>
                 <div class="key-actions">
-                  <button type="button" class="admin-button admin-button-secondary" id="btn-copy-recovery-key">
-                    نسخ المفتاح 📋
+                  <button type="button" class="admin-button admin-button-secondary" id="btn-save-recovery-key">
+                    حفظ المفتاح على الخادم ✓
                   </button>
-                  <button type="button" class="admin-button admin-button-quiet" id="btn-regen-recovery-key">
-                    توليد مفتاح جديد ↺
+                  <button type="button" class="admin-button admin-button-quiet" id="btn-signout-all">
+                    إنهاء كل الجلسات ⏻
                   </button>
                 </div>
               </div>
-              <p class="field-hint" style="margin-top: 10px;">احفظ هذا المفتاح في مكان آمن وخاص بك لاسترداد حسابك دون أي وسطاء.</p>
+              <p class="field-hint" style="margin-top: 10px;">المفتاح يُحفظ على الخادم فقط ولا يُعرض في الصفحة. احتفظ بنسخة منه في مكان آمن.</p>
+
+              <hr style="margin: 18px 0; border: 0; border-top: 1px solid var(--line);" />
+
+              <h3 style="margin: 0 0 6px; font-size: 15px; color: var(--teal-950);">تعيين كلمة مرور جديدة لمشرف</h3>
+              <p class="field-hint" style="margin-bottom: 12px;">من هنا فقط، بعد تسجيل الدخول، تستخدم مفتاح الاسترداد لتعيين كلمة مرور جديدة لأي حساب مشرف.</p>
+
+              <form id="admin-recovery-form" class="settings-form-layout">
+                <label class="form-field">
+                  <span>اسم المستخدم للحساب المطلوب</span>
+                  <input id="recovery-username" type="text" required placeholder="admin" />
+                </label>
+                <label class="form-field">
+                  <span>مفتاح الاسترداد الرئيسي</span>
+                  <input id="recovery-key" type="password" required placeholder="أدخل المفتاح" dir="ltr" autocomplete="off" />
+                </label>
+                <div class="form-row-2">
+                  <label class="form-field">
+                    <span>كلمة المرور الجديدة</span>
+                    <input id="recovery-new-password" type="password" required minlength="6" placeholder="••••••••" />
+                  </label>
+                  <label class="form-field">
+                    <span>تأكيد كلمة المرور الجديدة</span>
+                    <input id="recovery-confirm-password" type="password" required minlength="6" placeholder="••••••••" />
+                  </label>
+                </div>
+                <div id="recovery-error" class="form-feedback form-feedback-error" hidden></div>
+                <div id="recovery-success" class="form-feedback form-feedback-success" hidden></div>
+                <button id="recovery-submit-btn" class="admin-button admin-button-primary" type="submit" style="width: fit-content;">
+                  تعيين كلمة المرور <span aria-hidden="true">✓</span>
+                </button>
+              </form>
             </div>
           </div>
         </section>

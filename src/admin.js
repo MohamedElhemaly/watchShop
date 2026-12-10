@@ -430,9 +430,13 @@ function initPasswordRecoveryFlow() {
 
     try {
       // The master recovery key is checked on the server only. The browser never holds it.
+      const session = getCurrentSession();
       const res = await fetch("/api/auth?action=recover", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session?.token || ""}`,
+        },
         body: JSON.stringify({ username, recoveryKey: key, newPassword: newPass }),
       });
       const data = await res.json().catch(() => null);
@@ -441,15 +445,10 @@ function initPasswordRecoveryFlow() {
       }
 
       if (successBox) {
-        successBox.textContent = "تم تعيين كلمة المرور الجديدة. سجّل الدخول بها الآن.";
+        successBox.textContent = "تم تعيين كلمة المرور الجديدة للحساب ✓";
         successBox.hidden = false;
       }
-      const userField = $("#login-username");
-      if (userField) userField.value = username || "";
-      const passField = $("#login-password");
-      if (passField) passField.value = newPass || "";
-      if (recoveryCard) recoveryCard.hidden = true;
-      if (mainCard) mainCard.hidden = false;
+      recoveryForm?.reset();
       showToast("تم تعيين كلمة المرور الجديدة ✓");
     } catch (err) {
       if (errBox) {
@@ -3178,32 +3177,9 @@ async function handleSaveResetPass(e) {
 // 13. ACCOUNT & SECURITY TAB (FOR ALL ADMINS)
 // ----------------------------------------------------
 function populateAccountSecurity() {
-  const masterKeyDisplay = $("#master-recovery-key-display");
-  if (!masterKeyDisplay) return;
-  // The master recovery key is a server-side secret. Nothing is rendered until a super admin asks for it.
-  masterKeyDisplay.textContent = "••••••••••••••••";
-  masterKeyDisplay.dataset.loaded = "false";
-}
-
-async function loadMasterRecoveryKey() {
-  const keyDisplay = $("#master-recovery-key-display");
-  const session = getCurrentSession();
-  if (!keyDisplay) return "";
-  if (keyDisplay.dataset.loaded === "true") return keyDisplay.textContent;
-  if (!session || !session.token) return "";
-  try {
-    const res = await fetch("/api/auth?action=recovery-key", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${session.token}` },
-      cache: "no-store",
-    });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data && data.ok && data.recoveryKey) {
-      keyDisplay.textContent = data.recoveryKey;
-      keyDisplay.dataset.loaded = "true";
-      return data.recoveryKey;
-    }
-  } catch {}
-  return "";
+  // The master recovery key is a server-side secret. The page never holds, fetches or shows it.
+  const legacyKeyDisplay = $("#master-recovery-key-display");
+  if (legacyKeyDisplay) legacyKeyDisplay.remove();
 }
 
 async function handleChangePasswordSubmit(e) {
@@ -3257,27 +3233,16 @@ async function handleChangePasswordSubmit(e) {
 }
 
 function initRecoveryKeyActions() {
-  const copyBtn = $("#btn-copy-recovery-key");
-  const regenBtn = $("#btn-regen-recovery-key");
+  const saveBtn = $("#btn-save-recovery-key");
+  const signoutBtn = $("#btn-signout-all");
 
-  copyBtn?.addEventListener("click", async () => {
-    const key = await loadMasterRecoveryKey();
-    if (!key) {
-      showToast("تعذر جلب مفتاح الاسترداد من الخادم.", true);
+  saveBtn?.addEventListener("click", async () => {
+    const input = $("#new-recovery-key-input");
+    const value = (input?.value || "").trim();
+    if (value.length < 12) {
+      showToast("المفتاح الجديد يجب ألا يقل عن 12 خانة.", true);
       return;
     }
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(key).then(() => {
-        showToast("تم نسخ مفتاح الاسترداد إلى الحافظة 📋");
-      }).catch(() => {
-        showToast("تعذر النسخ التلقائي. حدّد المفتاح وانسخه يدوياً.");
-      });
-    }
-  });
-
-  regenBtn?.addEventListener("click", async () => {
-    const ok = confirm("هل أنت متأكد من توليد مفتاح استرداد رئيسي جديد؟ المفتاح القديم لن يعمل بعد الآن.");
-    if (!ok) return;
     const session = getCurrentSession();
     if (!session || !session.token) {
       showToast("انتهت الجلسة. يرجى تسجيل الدخول مجدداً.", true);
@@ -3287,20 +3252,41 @@ function initRecoveryKeyActions() {
       const res = await fetch("/api/auth?action=rotate-recovery-key", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ recoveryKey: value }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || "تعذر حفظ المفتاح.");
+      }
+      if (input) input.value = "";
+      showToast("تم حفظ مفتاح الاسترداد على الخادم ✓ احتفظ بنسخة في مكان آمن.");
+    } catch (err) {
+      showToast(err.message || "تعذر حفظ المفتاح.", true);
+    }
+  });
+
+  signoutBtn?.addEventListener("click", async () => {
+    const ok = confirm("سيتم إنهاء كل الجلسات على جميع الأجهزة، بما فيها هذه الجلسة. متابعة؟");
+    if (!ok) return;
+    const session = getCurrentSession();
+    if (!session || !session.token) {
+      showToast("انتهت الجلسة. يرجى تسجيل الدخول مجدداً.", true);
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth?action=invalidate-sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}` },
         body: JSON.stringify({}),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok || !data || !data.ok || !data.recoveryKey) {
-        throw new Error((data && data.error) || "تعذر توليد مفتاح جديد.");
+      if (!res.ok || !data || !data.ok) {
+        throw new Error((data && data.error) || "تعذر إنهاء الجلسات.");
       }
-      const keyDisplay = $("#master-recovery-key-display");
-      if (keyDisplay) {
-        keyDisplay.textContent = data.recoveryKey;
-        keyDisplay.dataset.loaded = "true";
-      }
-      showToast("تم توليد مفتاح استرداد جديد بنجاح ↺");
+      showToast("تم إنهاء كل الجلسات القديمة ✓ سجّل الدخول من جديد.");
+      setTimeout(() => handleLogout(), 900);
     } catch (err) {
-      showToast(err.message || "تعذر توليد مفتاح جديد.", true);
+      showToast(err.message || "تعذر إنهاء الجلسات.", true);
     }
   });
 }

@@ -129,6 +129,7 @@ test("API: Admin authentication and RBAC via /api/auth", async () => {
   const recoverMock = createMockReqRes({
     method: "POST",
     query: { action: "recover" },
+    headers: { authorization: `Bearer ${superToken}` },
     body: {
       username: tempUser,
       recoveryKey: await getMasterRecoveryKey(db),
@@ -138,6 +139,38 @@ test("API: Admin authentication and RBAC via /api/auth", async () => {
   await authHandler(recoverMock.req, recoverMock.res);
   assert.equal(recoverMock.res.statusCode, 200);
   assert.equal(recoverMock.res.data.ok, true);
+
+  // 5. Recovery without a signed-in super admin is refused.
+  const anonRecover = createMockReqRes({
+    method: "POST",
+    query: { action: "recover" },
+    body: { username: tempUser, recoveryKey: "some-key-value-1234", newPassword: "anotherPass2026" },
+  });
+  await authHandler(anonRecover.req, anonRecover.res);
+  assert.equal(anonRecover.res.statusCode, 403);
+
+  // 6. The master recovery key is never sent to the browser.
+  const keyMock = createMockReqRes({
+    method: "GET",
+    query: { action: "recovery-key" },
+    headers: { authorization: `Bearer ${superToken}` },
+  });
+  await authHandler(keyMock.req, keyMock.res);
+  assert.equal(keyMock.res.statusCode, 200);
+  assert.equal(keyMock.res.data.recoveryKey, undefined);
+  assert.equal(typeof keyMock.res.data.configured, "boolean");
+
+  // 7. Ending every session makes an older token stop working.
+  const { setSessionsValidAfter } = await import("../api/_db.js");
+  await setSessionsValidAfter(db, Math.floor(Date.now() / 1000) + 60);
+  const afterCutoff = createMockReqRes({
+    method: "GET",
+    query: { action: "me" },
+    headers: { authorization: `Bearer ${superToken}` },
+  });
+  await authHandler(afterCutoff.req, afterCutoff.res);
+  assert.equal(afterCutoff.res.statusCode, 401);
+  await setSessionsValidAfter(db, 0);
 });
 
 test("API: Product creation, update, and bulk deletion via /api/products", async () => {
